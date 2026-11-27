@@ -1227,7 +1227,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	// WhatsApp libraries attach for quick_reply / single_select flows.
 	const getNativeFlowBizNode = (message: proto.IMessage): BinaryNode | undefined => {
 		const normalized = normalizeMessageContent(message)
-		if (!normalized?.interactiveMessage?.nativeFlowMessage) {
+		const interactive = normalized?.interactiveMessage
+		if (!interactive?.nativeFlowMessage && !interactive?.carouselMessage) {
 			return undefined
 		}
 

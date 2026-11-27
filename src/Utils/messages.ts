@@ -14,6 +14,7 @@ import {
 import type {
 	AnyMediaMessageContent,
 	AnyMessageContent,
+	ButtonInfo,
 	DownloadableMessage,
 	MessageContentGenerationOptions,
 	MessageGenerationOptions,
@@ -392,6 +393,104 @@ function hasOptionalProperty<T, K extends PropertyKey>(obj: T, key: K): obj is W
 	return typeof obj === 'object' && obj !== null && key in obj && (obj as any)[key] !== null
 }
 
+/** WhatsApp renders at most 3 quick replies and 10 native-flow buttons in one message */
+const assertButtonLimits = (buttons: ButtonInfo[]) => {
+	const replies = buttons.filter(b => (b.type ?? 'reply') === 'reply').length
+	if (replies > 3) {
+		throw new Boom('WhatsApp allows at most 3 quick-reply buttons', { statusCode: 400 })
+	}
+
+	if (buttons.length > 10) {
+		throw new Boom('WhatsApp allows at most 10 buttons', { statusCode: 400 })
+	}
+
+	for (const button of buttons) {
+		if (button.type === 'url' && !button.url) {
+			throw new Boom('url button requires `url`', { statusCode: 400 })
+		}
+
+		if (button.type === 'copy' && !button.copyCode) {
+			throw new Boom('copy button requires `copyCode`', { statusCode: 400 })
+		}
+	}
+}
+
+const toNativeFlowButton = (button: ButtonInfo): proto.Message.InteractiveMessage.NativeFlowMessage.INativeFlowButton => {
+	switch (button.type) {
+		case 'url':
+			return {
+				name: 'cta_url',
+				buttonParamsJson: JSON.stringify({ display_text: button.displayText, url: button.url, merchant_url: button.url })
+			}
+		case 'copy':
+			return {
+				name: 'cta_copy',
+				buttonParamsJson: JSON.stringify({ display_text: button.displayText, id: button.id, copy_code: button.copyCode })
+			}
+		default:
+			return {
+				name: 'quick_reply',
+				buttonParamsJson: JSON.stringify({ display_text: button.displayText, id: button.id })
+			}
+	}
+}
+
+/** the option a user picked by tapping a button or a list row */
+export type InteractiveReply = {
+	/** id of the button / row that was sent */
+	id: string
+	/** text shown to the user (button label or row title), may be empty */
+	text: string
+	/** which kind of message carried the reply */
+	kind: 'native_flow' | 'buttons' | 'list' | 'template'
+}
+
+/**
+ * Reads the option picked in an interactive message (native-flow buttons and lists,
+ * legacy buttons, legacy lists and template buttons). Returns undefined for any other message.
+ */
+export const getInteractiveReply = (content: WAMessageContent | null | undefined): InteractiveReply | undefined => {
+	const message = normalizeMessageContent(content)
+	if (!message) {
+		return undefined
+	}
+
+	const nativeFlow = message.interactiveResponseMessage
+	if (nativeFlow) {
+		const params = nativeFlow.nativeFlowResponseMessage?.paramsJson
+		let id: unknown
+		if (params) {
+			try {
+				const parsed = JSON.parse(params)
+				id = parsed?.id ?? parsed?.selected_row_id ?? parsed?.selectedRowId
+			} catch {
+				id = undefined
+			}
+		}
+
+		if (id !== undefined && id !== null && String(id) !== '') {
+			return { id: String(id), text: nativeFlow.body?.text ?? '', kind: 'native_flow' }
+		}
+	}
+
+	const buttons = message.buttonsResponseMessage
+	if (buttons?.selectedButtonId) {
+		return { id: buttons.selectedButtonId, text: buttons.selectedDisplayText ?? '', kind: 'buttons' }
+	}
+
+	const list = message.listResponseMessage
+	if (list?.singleSelectReply?.selectedRowId) {
+		return { id: list.singleSelectReply.selectedRowId, text: list.title ?? '', kind: 'list' }
+	}
+
+	const template = message.templateButtonReplyMessage
+	if (template?.selectedId) {
+		return { id: template.selectedId, text: template.selectedDisplayText ?? '', kind: 'template' }
+	}
+
+	return undefined
+}
+
 export const generateWAMessageContent = async (
 	message: AnyMessageContent,
 	options: MessageContentGenerationOptions
@@ -403,20 +502,52 @@ export const generateWAMessageContent = async (
 			throw new Boom('require at least 1 button', { statusCode: 400 })
 		}
 
-		if (buttons.length > 3) {
-			throw new Boom('WhatsApp allows at most 3 quick-reply buttons', { statusCode: 400 })
-		}
+		assertButtonLimits(buttons)
 
 		m.interactiveMessage = WAProto.Message.InteractiveMessage.create({
 			body: { text: message.text },
 			footer: message.footer ? { text: message.footer } : undefined,
 			nativeFlowMessage: {
 				messageVersion: 1,
-				buttons: buttons.map(button => ({
-					name: 'quick_reply',
-					buttonParamsJson: JSON.stringify({ display_text: button.displayText, id: button.id })
-				}))
+				buttons: buttons.map(toNativeFlowButton)
 			}
+		})
+	} else if (hasNonNullishProperty(message, 'carousel')) {
+		const cards = message.carousel?.cards
+		if (!Array.isArray(cards) || cards.length === 0) {
+			throw new Boom('require at least 1 carousel card', { statusCode: 400 })
+		}
+
+		if (cards.length > 10) {
+			throw new Boom('WhatsApp allows at most 10 carousel cards', { statusCode: 400 })
+		}
+
+		const builtCards: proto.Message.IInteractiveMessage[] = []
+		for (const card of cards) {
+			if (!Array.isArray(card.buttons) || card.buttons.length === 0) {
+				throw new Boom('require at least 1 button per carousel card', { statusCode: 400 })
+			}
+
+			assertButtonLimits(card.buttons)
+
+			let header: proto.Message.InteractiveMessage.IHeader = { title: card.title ?? '', hasMediaAttachment: false }
+			if (card.image) {
+				const media = await prepareWAMessageMedia({ image: card.image }, options)
+				header = { title: card.title ?? '', hasMediaAttachment: true, imageMessage: media.imageMessage }
+			}
+
+			builtCards.push({
+				header,
+				body: { text: card.body },
+				footer: card.footer ? { text: card.footer } : undefined,
+				nativeFlowMessage: { messageVersion: 1, buttons: card.buttons.map(toNativeFlowButton) }
+			})
+		}
+
+		m.interactiveMessage = WAProto.Message.InteractiveMessage.create({
+			body: { text: message.text },
+			footer: message.footer ? { text: message.footer } : undefined,
+			carouselMessage: { cards: builtCards, messageVersion: 1 }
 		})
 	} else if (hasNonNullishProperty(message, 'list')) {
 		const list = message.list

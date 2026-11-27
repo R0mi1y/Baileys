@@ -217,12 +217,36 @@ export type ButtonReplyInfo = {
 	index: number
 }
 
-/** a quick-reply button sent with a native-flow interactive message */
+/**
+ * a button sent with a native-flow interactive message.
+ * `reply` (default) is a quick reply whose id comes back to the bot,
+ * `url` opens a link and `copy` copies `copyCode` (e.g. a Pix code) to the clipboard.
+ */
 export type ButtonInfo = {
 	/** id returned to the bot when the user taps this button */
 	id: string
 	/** label shown on the button */
 	displayText: string
+	/** kind of button, defaults to `reply` */
+	type?: 'reply' | 'url' | 'copy'
+	/** link opened by a `url` button */
+	url?: string
+	/** text copied by a `copy` button */
+	copyCode?: string
+}
+
+/** a card of a carousel: optional image, text and its own buttons */
+export type CarouselCard = {
+	/** image shown at the top of the card */
+	image?: WAMediaUpload
+	/** card title (shown when there is no image, or above the body) */
+	title?: string
+	/** card text */
+	body: string
+	/** optional card footer */
+	footer?: string
+	/** buttons of this card */
+	buttons: ButtonInfo[]
 }
 
 /** a row in a single-select list section */
@@ -311,6 +335,15 @@ export type AnyRegularMessageContent = (
 			footer?: string
 			/** single-select list opened by the button */
 			list: ListInfo
+	  } & Mentionable &
+			Contextable)
+	| ({
+			/** text shown above the cards */
+			text: string
+			/** optional footer text */
+			footer?: string
+			/** horizontally scrollable cards, at most 10 */
+			carousel: { cards: CarouselCard[] }
 	  } & Mentionable &
 			Contextable)
 	| {
