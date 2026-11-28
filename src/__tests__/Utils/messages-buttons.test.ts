@@ -131,6 +131,15 @@ describe('generateWAMessageContent with list', () => {
 		})
 	})
 
+	it('uses buttonText as the single_select title when the list has no title', async () => {
+		const content = await generateWAMessageContent(
+			{ ...listMessage, list: { ...listMessage.list, title: '', buttonText: 'Ver opções' } },
+			baseOptions
+		)
+		const params = JSON.parse(content.interactiveMessage?.nativeFlowMessage?.buttons?.[0]?.buttonParamsJson || '{}')
+		expect(params.title).toBe('Ver opções')
+	})
+
 	it('rejects a list without sections', async () => {
 		await expect(
 			generateWAMessageContent(

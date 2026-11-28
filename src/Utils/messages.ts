@@ -570,7 +570,9 @@ export const generateWAMessageContent = async (
 					{
 						name: 'single_select',
 						buttonParamsJson: JSON.stringify({
-							title: list.title,
+							// the client renders `title` as the label of the button that opens the list;
+							// an empty title makes the phone show no button at all
+							title: list.buttonText || list.title,
 							button_text: list.buttonText,
 							sections: list.sections.map(section => ({
 								title: section.title,
